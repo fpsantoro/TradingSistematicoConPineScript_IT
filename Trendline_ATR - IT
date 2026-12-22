@@ -1,0 +1,166 @@
+//@version=5
+strategy("Trendline", overlay = false, initial_capital = 10000, default_qty_type = strategy.cash,
+ default_qty_value = 10000, commission_type = strategy.commission.percent, commission_value = 0.04, pyramiding = 0)
+
+///──────────
+// Inputs
+//──────────
+group_session = "Configurazione della Sessione"
+session_duration_hours = input.float(8.5, "Durata della Sessione (ore)", minval=0.1, step=0.1, group=group_session,
+ tooltip="Indicare la durata della sessione di negoziazione in ore (es: 8.5h per le borse europee)")
+
+group_strategy = "Parametri della Strategia"
+risk_reward_ratio      = input.float(1.2, "Rapporto Rischio/Rendimento", step=0.1, group=group_strategy)
+capital_risk    = input.float(500, "Capitale a rischio per operazione", step=50, group=group_strategy,
+ tooltip="Valore monetario massimo che si è disposti a perdere in ogni operazione (es: 1000 = 1% di 100.000)")
+
+group_sltp = "Stop-Loss e Take-Profit"
+stop_loss_perc = input.float(2.0, "Stop-Loss (%)", minval=0.1, step=0.1, group=group_sltp) / 100
+beta = input.float(1.0, "Fattore moltiplicativo sull'ATR", minval=0.1, step=0.1, group=group_sltp)
+atr_period = input.int(title="Periodo di definizione dell'ATR (in giorni)", defval=14, minval=1, group=group_sltp)
+
+
+group_swings = "Livelli di Swing"
+show_swings  = input.bool(true, "Mostra Swing High/Low Giornaliero", group=group_swings)
+color_resistance = color.new(color.teal, 0)
+color_support    = color.new(color.maroon, 0)
+
+group_filter = "Indicatore Elder-ray"
+ER_period    = input.int(13, "Periodo della media mobile (Elder-ray)", minval=1, group=group_filter)
+smoothingER  = input.string("EMA", "Tipo di media mobile", options=["RMA", "SMA", "EMA", "WMA"], group=group_filter)
+
+group_visual   = "Visualizzazione"
+showTrendLines = input.bool(true, "Mostra linee di tendenza", group=group_visual)
+maxLines       = input.int(1, "Numero massimo di linee indipendenti", minval=1, maxval=20, group=group_visual)
+
+//──────────
+// Dati giornalieri e calcolo delle candele per giorno
+//──────────
+[high_d, low_d] = request.security(syminfo.tickerid, "D", [high, low], lookahead=barmerge.lookahead_off)
+[high_d1, low_d1] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead=barmerge.lookahead_off)
+[high_d2, low_d2] = request.security(syminfo.tickerid, "D", [high[2], low[2]], lookahead=barmerge.lookahead_off)
+
+timeframe_seconds = timeframe.in_seconds(timeframe.period)
+session_seconds   = session_duration_hours * 3600
+candles_per_day   = math.ceil(session_seconds / timeframe_seconds)
+
+atrD=request.security(syminfo.tickerid,"D", ta.atr(atr_period), lookahead=barmerge.lookahead_off)
+
+var float last_swing_high = na
+var float prev_swing_high = na
+var float last_swing_low = na
+var float prev_swing_low = na
+var int lastSwingBar = na
+var int prevSwingBar = na
+
+new_day = ta.change(time("D")) != 0
+
+daily_swing_high = new_day and not na(high_d) and not na(high_d1) and not na(high_d2) and high_d1 > high_d
+ and high_d1 > high_d2
+daily_swing_low  = new_day and not na(low_d) and not na(low_d1) and not na(low_d2) and low_d1 < low_d
+ and low_d1 < low_d2
+
+if daily_swing_high
+    prev_swing_high := last_swing_high
+    last_swing_high := high_d1
+    prevSwingBar    := lastSwingBar
+    lastSwingBar    := bar_index - 2 * candles_per_day
+
+if daily_swing_low
+    prev_swing_low := last_swing_low
+    last_swing_low := low_d1
+
+plot(show_swings ? last_swing_high : na, "Resistenza Giornaliera", color = color_resistance,
+ style = plot.style_circles, linewidth = 1, offset = -candles_per_day, force_overlay = true)
+plot(show_swings ? last_swing_low  : na, "Supporto Giornaliero", color = color_support,
+ style = plot.style_circles, linewidth = 1, offset = -candles_per_day, force_overlay = true)
+
+//──────────
+// Linee di tendenza indipendenti
+//──────────
+var line[] trendLines = array.new_line()
+
+if daily_swing_high and not na(prev_swing_high)
+ and not na(last_swing_high)
+    if prev_swing_high > last_swing_high and
+ prevSwingBar < lastSwingBar
+        line newLine = line.new(prevSwingBar, prev_swing_high, lastSwingBar, last_swing_high, xloc=xloc.bar_index,
+         extend=extend.right, color=showTrendLines ? color.orange : color.new(color.orange, 100), width=1,
+         style=line.style_solid, force_overlay=true)
+        array.push(trendLines, newLine)
+        if array.size(trendLines) > maxLines
+            line oldLine = array.shift(trendLines)
+            line.delete(oldLine)
+
+// Valore attuale della trendline più recente
+var float currentTLValue = na
+if array.size(trendLines) > 0
+    line lastLine = array.get(trendLines, array.size(trendLines) - 1)
+    int x1 = line.get_x1(lastLine)
+    float y1 = line.get_y1(lastLine)
+    int x2 = line.get_x2(lastLine)
+    float y2 = line.get_y2(lastLine)
+
+    if x2 != x1
+        float slope = (y2 - y1) / (x2 - x1)
+        currentTLValue := y1 + slope * (bar_index - x1)
+    else
+        currentTLValue := y1
+else
+    currentTLValue := na
+
+//──────────
+// Indicatore Elder-ray
+//──────────
+ma_function(source, length, smoothing) =>
+    switch smoothing
+        "RMA" => ta.rma(source, length)
+        "SMA" => ta.sma(source, length)
+        "EMA" => ta.ema(source, length)
+        => ta.wma(source, length)
+
+ERma   = ma_function(close, ER_period * candles_per_day, smoothingER)
+BullPwr = high_d - ERma
+BearPwr = low_d - ERma
+
+plot(BullPwr[1], "Bull Power", color=color.new(color.green, 25), style=plot.style_columns)
+plot(BearPwr[1], "Bear Power", color=color.new(color.red, 50), style=plot.style_columns)
+hline(0, "Linea Zero", color.black, hline.style_dotted)
+
+//──────────
+// Condizioni di entrata e gestione della posizione
+//──────────
+var bool  in_position       = false
+var float entry_price       = na
+var float stop_loss_level   = na
+var float take_profit_level = na
+time_condition = timestamp(year(time), month(time), dayofmonth(time)) >= timestamp(2022, 01, 01)
+bullish_trend  = BearPwr < 0 and close > ERma
+
+longCondition = not in_position and not na(currentTLValue) and ta.crossover(close, currentTLValue) and time_condition
+ and bullish_trend
+
+exit_by_strategy = in_position and strategy.position_size==0
+
+if longCondition
+    in_position     := true
+    entry_price     := close
+    stop_loss_level := math.min(entry_price - beta * atrD, entry_price * (1 - stop_loss_perc))
+    risk_per_unit = math.abs(stop_loss_level - entry_price)
+    take_profit_level := entry_price + risk_per_unit * risk_reward_ratio
+    qty = capital_risk / risk_per_unit
+    
+    strategy.entry("Long", strategy.long, qty=qty)
+    strategy.exit("TP/SL", "Long", stop=stop_loss_level, limit=take_profit_level)
+
+if exit_by_strategy
+    in_position       := false
+    entry_price       := na
+    stop_loss_level   := na
+    take_profit_level := na
+
+// Visualizzazione dei livelli
+plot(in_position ? take_profit_level : na, "Take-Profit", color=color.purple, style=plot.style_linebr, linewidth=1,
+ force_overlay=true)
+plot(in_position ? stop_loss_level   : na, "Stop-Loss", color=color.black,  style=plot.style_linebr, linewidth=1,
+ force_overlay=true)
