@@ -1,0 +1,143 @@
+//@version=5
+strategy("Breakout", overlay = false, initial_capital = 100000, default_qty_type = strategy.fixed,
+     commission_type = strategy.commission.percent, commission_value = 0.04, pyramiding = 0)
+
+//──────────
+// INPUTS
+//──────────
+group_session = "Configurazione della Sessione"
+session_duration_hours = input.float(8.5, "Durata della Sessione (ore)", minval=0.1, step=0.1, group=group_session,
+ tooltip="Es: 8.5h per borse europee | 7.0h per la B3 | 6.5h per la NYSE")
+
+group_strategy   = "Parametri della Strategia"
+trade_long       = input.bool(true, "Operare Long (true) o Short (false)", group=group_strategy)
+risk_reward_ideal  = input.float(2.2, "Rapporto Rischio/Rendimento ideale", step=0.1, group=group_strategy)
+risk_reward_min = input.float(1.5, "Rapporto Rischio/Rendimento minimo", step=0.1, group=group_strategy)
+risk_capital     = input.float(500, "Capitale rischiato per operazione", step=50, group=group_strategy,
+ tooltip="Valore monetario massimo che si è disposti a perdere in ogni operazione (es: 1000 = 1% di 100.000)")
+
+group_channel = "Canale di Volatilità"
+k_factor = input.float(0.5, "Fattore di moltiplicazione dell'ampiezza del giorno precedente", minval=0.1, step=0.05,
+ group=group_channel)
+
+group_momentum = "Filtro di Momentum (Fast Stochastic giornaliero)"
+fstoch_period = input.int(14, "Periodo del Fast Stochastic (giorni)", minval=1, maxval=50, group=group_momentum)
+overbought    = input.int(80, "Livello di ipercomprato", minval=50, maxval=99, group=group_momentum)
+oversold      = input.int(20, "Livello di ipervenduto", minval=1, maxval=50, group=group_momentum)
+
+group_volume = "Filtro di Volume (ROC smussato)"
+vol_length = input.int(10, "Periodo del ROC di Volume (giorni)", minval=1, group=group_volume)
+vol_sma    = input.int(5, "Periodo della SMA del ROC (giorni)", minval=1, group=group_volume)
+
+//──────────
+// Calcolo delle candele per giorno
+//──────────
+timeframe_seconds = timeframe.in_seconds(timeframe.period)
+session_seconds   = session_duration_hours * 3600
+candles_per_day   = math.ceil(session_seconds / timeframe_seconds)
+
+//──────────
+// Dati giornalieri e Canale di Volatilità
+//──────────
+[open_d, high_prev, low_prev] = request.security(syminfo.tickerid, "D", [open, high[1], low[1]],
+ lookahead=barmerge.lookahead_off)
+
+range_prev      = high_prev - low_prev
+upper_threshold = open_d + (k_factor * range_prev)
+lower_threshold = open_d - (k_factor * range_prev)
+
+plot(upper_threshold, "Banda Superiore", color=color.new(#2962FF, 0), force_overlay=true)
+plot(lower_threshold, "Banda Inferiore", color=color.new(#D2042D, 0), force_overlay=true)
+
+//──────────
+// Fast Stochastic
+//──────────
+highest_high = ta.highest(high, fstoch_period * candles_per_day)
+lowest_low   = ta.lowest(low, fstoch_period * candles_per_day)
+fast_stoch   = 100 * (close - lowest_low) / (highest_high - lowest_low)
+
+plot(fast_stoch, "Fast Stochastic", color=color.navy)
+hline(overbought, "Ipercomprato", color=color.black, linestyle=hline.style_dashed)
+hline(oversold, "Ipervenduto", color=color.black, linestyle=hline.style_dashed)
+hline(50, "Linea Media", color=color.gray, linestyle=hline.style_dotted)
+
+//──────────
+// Filtro di Volume
+//──────────
+roc_volume     = ta.change(volume, vol_length * candles_per_day)
+sma_volume     = ta.sma(roc_volume, vol_sma * candles_per_day)
+volume_positive = sma_volume > 0
+
+//──────────
+// Variabili di gestione
+//──────────
+var float entry_price = na
+var float stop_level    = na
+var float target_level  = na
+var bool  in_position    = false
+
+//──────────
+// Condizioni di entrata
+//──────────
+time_window  = timestamp(year(time), month(time), dayofmonth(time)) >= timestamp(2022, 01, 01)
+momentum_long  = fast_stoch > overbought
+momentum_short = fast_stoch < oversold
+
+long_condition  = close > upper_threshold and not in_position and momentum_long and volume_positive
+ and trade_long and time_window
+short_condition = close < lower_threshold and not in_position and momentum_short and volume_positive
+ and not trade_long and time_window
+
+// Rilevamento di uscita
+exit_position = in_position and strategy.position_size == 0
+
+//──────────
+// Uscita anticipata per perdita di momentum
+//──────────
+loss_of_momentum = in_position and (trade_long ? ta.crossunder(fast_stoch,50) : ta.crossover(fast_stoch,50))
+
+//──────────
+// Esecuzione della strategia
+//──────────
+if long_condition
+    entry_price := upper_threshold
+    stop_level    := entry_price - 2 * (k_factor * range_prev)
+    target_level  := entry_price + (entry_price - stop_level) * risk_reward_ideal
+   
+    risk_per_unit = math.abs(entry_price - stop_level)
+    qty               = risk_capital / risk_per_unit
+
+    if (target_level - close) / (close - stop_level) >= risk_reward_min
+        strategy.entry("Long", strategy.long, qty=qty)
+        strategy.exit("TP/SL Long", "Long", stop=stop_level, limit=target_level)
+        in_position := true
+
+if short_condition
+    entry_price := lower_threshold
+    stop_level    := entry_price + 2 * (k_factor * range_prev)
+    target_level  := entry_price - (stop_level - entry_price) * risk_reward_ideal
+   
+    risk_per_unit = math.abs(stop_level - entry_price)
+    qty               = risk_capital / risk_per_unit
+
+    if (close - target_level) / (stop_level - close) >= risk_reward_min
+        strategy.entry("Short", strategy.short, qty=qty)
+        strategy.exit("TP/SL Short", "Short", stop=stop_level, limit=target_level)
+        in_position := true
+
+// Uscita per stop/target o per perdita di momentum
+if exit_position or loss_of_momentum
+    Tag = trade_long ? "Long" : "Short"
+    strategy.close(Tag, qty_percent=100, immediately=true)  
+    in_position    := false
+    entry_price := na
+    stop_level    := na
+    target_level  := na
+
+ //──────────
+// Visualizzazione
+//──────────
+plot(in_position ? target_level : na, "Take-Profit", color=color.purple, style=plot.style_linebr, linewidth=1,
+ force_overlay=true)
+plot(in_position ? stop_level   : na, "Stop-Loss", color=color.black, style=plot.style_linebr, linewidth=1,
+ force_overlay=true)
