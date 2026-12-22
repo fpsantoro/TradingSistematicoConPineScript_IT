@@ -1,0 +1,150 @@
+//@version=5
+strategy("Vortex ATR", overlay = false, initial_capital = 100000, default_qty_type = strategy.cash,
+ default_qty_value = 10000, commission_type = strategy.commission.percent, commission_value = 0.04, pyramiding = 0)
+
+//──────────
+// Inputs
+//──────────
+group_session = "Configurazione della Sessione"
+session_duration_hours = input.float(8.5, "Durata della Sessione (ore)", minval=0.1, step=0.1, group=group_session,
+ tooltip="Durata della sessione in ore (es: 8.5h per EU)")
+
+group_strategy = "Parametri della Strategia"
+trade_long     = input.bool(true, "Operare Long (true) o Short (false)", group = group_strategy)
+risk_reward_ideal  = input.float(2.2, "Rapporto Rischio/Rendimento ideale", step=0.1, group=group_strategy)
+risk_reward_min    = input.float(1.5, "Rapporto Rischio/Rendimento minimo", step=0.1, group=group_strategy)
+capital_risk    = input.float(500, "Capitale a rischio per operazione", step=50, group=group_strategy,
+ tooltip="Valore monetario massimo che si è disposti a perdere in ogni operazione (es: 1000 = 1% di 100.000)")
+
+group_sltp       = "Stop-Loss e Take-Profit"
+stop_loss_perc   = input.float(2.0, "Stop-Loss (%)", minval = 0.1, step = 0.1, group = group_sltp) / 100
+beta = input.float(1.0, "Fattore moltiplicativo sull'ATR", minval=0.1, step=0.1, group=group_sltp)
+atr_period = input.int(title="Periodo di definizione dell'ATR (in giorni)", defval=14, minval=1, group=group_sltp)
+
+group_swings = "Livelli di Swing"
+show_swings  = input.bool(true, "Mostra Swing High/Low D", group = group_swings)
+color_resistance = input.color(color.new(color.teal, 0), "Colore della Resistenza", group = group_swings)
+color_support    = input.color(color.new(color.maroon, 0), "Colore del Supporto", group = group_swings)
+
+group_filter     = "Indicatore Vortex"
+lensig = input.int(5, "Periodo del Vortex (in giorni)", minval=1, group = group_filter)
+
+//──────────
+// Dati giornalieri
+//──────────
+[high_d, low_d] = request.security(syminfo.tickerid, "D", [high, low], lookahead = barmerge.lookahead_off)
+[high_d1, low_d1] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_off)
+[high_d2, low_d2] = request.security(syminfo.tickerid, "D", [high[2], low[2]], lookahead = barmerge.lookahead_off)
+
+var float last_swing_high = na
+var float prev_swing_high = na
+var float last_swing_low  = na
+var float prev_swing_low  = na
+
+var float entry_price     = na
+var float stop_level      = na
+var float target_level    = na
+var bool  in_position     = false
+
+new_day = ta.change(time("D")) != 0
+
+daily_swing_high = new_day and not na(high_d) and not na(high_d1) and not na(high_d2)
+ and high_d1 > high_d and high_d1 > high_d2
+daily_swing_low  = new_day and not na(low_d) and not na(low_d1) and not na(low_d2)
+ and low_d1 < low_d and low_d1 < low_d2
+
+if daily_swing_high
+    prev_swing_high := last_swing_high
+    last_swing_high := high_d1
+
+if daily_swing_low
+    prev_swing_low := last_swing_low
+    last_swing_low := low_d1
+
+plot(show_swings ? last_swing_high : na, "Resistenza Giornaliera", color = color_resistance,
+ style = plot.style_circles, linewidth = 1, force_overlay = true)
+plot(show_swings ? last_swing_low  : na, "Supporto Giornaliero", color = color_support,
+ style = plot.style_circles, linewidth = 1, force_overlay = true)
+
+//──────────
+// Calcolo dell'indicatore
+//──────────
+// Calcolo del numero di candele per giorno
+timeframe_seconds = timeframe.in_seconds(timeframe.period)
+session_seconds   = session_duration_hours * 3600
+candles_per_day   = math.ceil(session_seconds / timeframe_seconds)
+
+atrD=request.security(syminfo.tickerid,"D", ta.atr(atr_period), lookahead=barmerge.lookahead_off)
+
+// Calcolo del Vortex
+VMP = math.sum( math.abs( high - low[1]), lensig * candles_per_day)
+VMM = math.sum( math.abs( low - high[1]), lensig * candles_per_day )
+STR = math.sum( ta.tr(true), lensig * candles_per_day )
+
+VIP = VMP / STR
+VIM = VMM / STR
+
+//──────────
+// Condizioni di struttura
+//──────────
+time_window = timestamp(year(time), month(time), dayofmonth(time)) >= timestamp(2022, 01, 01)
+
+rising_lows = not na(last_swing_low) and not na(prev_swing_low) and last_swing_low > prev_swing_low
+falling_highs = not na(last_swing_high) and not na(prev_swing_high) and last_swing_high < prev_swing_high
+
+uptrend = VIP > VIM
+
+// Condizioni di entrata
+long_condition  = ta.crossover(close, last_swing_high) and not in_position and rising_lows and trade_long
+ and time_window and uptrend
+short_condition = ta.crossunder(close, last_swing_low) and not in_position and falling_highs
+ and not trade_long and time_window and not uptrend
+
+// Rilevamento uscita per stop-loss o take-profit
+exit_position = in_position and strategy.position_size == 0
+
+//──────────
+// Esecuzione della strategia
+//──────────
+if long_condition
+    entry_price := last_swing_high
+    stop_level    := math.min(entry_price - beta * atrD, entry_price * (1 - stop_loss_perc))
+    risk_per_unit = math.abs(stop_level - entry_price)
+    target_level  := entry_price + risk_per_unit * risk_reward_ideal
+    qty = capital_risk / risk_per_unit
+    
+    if (target_level - close) / (close - stop_level) >= risk_reward_min
+        strategy.entry("Long", strategy.long, qty=qty)
+        strategy.exit("TP/SL Long", "Long", stop = stop_level, limit = target_level)
+        in_position := true
+
+if short_condition
+    entry_price := last_swing_low
+    stop_level    := math.max(entry_price + beta * atrD, entry_price * (1 + stop_loss_perc))
+    risk_per_unit = math.abs(stop_level - entry_price)
+    target_level  := entry_price - risk_per_unit * risk_reward_ideal
+    qty = capital_risk / risk_per_unit
+    
+    if (close - target_level) / (stop_level - close) >= risk_reward_min
+        strategy.entry("Short", strategy.short, qty=qty)
+        strategy.exit("TP/SL Short", "Short", stop = stop_level, limit = target_level)
+        in_position := true
+
+// Reset quando la posizione viene chiusa
+if exit_position
+    in_position    := false
+    entry_price := na
+    stop_level    := na
+    target_level  := na
+
+//──────────
+// Visualizzazione dei livelli
+//──────────
+plot(in_position ? target_level : na, "Take-Profit", color = color.purple, style = plot.style_linebr,
+ linewidth = 1, force_overlay = true)
+plot(in_position ? stop_level   : na, "Stop-Loss", color = color.black,  style = plot.style_linebr,
+ linewidth = 1, force_overlay = true)
+ 
+plot(VIM, color=color.teal, title="VI-")
+plot(VIP, color=color.new(#51b8f8, 0), title="VI+")
+hline(1, "Linea di base", color = color.black, linestyle = hline.style_dotted)
