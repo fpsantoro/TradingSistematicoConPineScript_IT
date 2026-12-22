@@ -1,0 +1,116 @@
+//@version=5
+strategy("Pullback ATR", overlay = false, initial_capital = 100000, default_qty_type = strategy.cash,
+ default_qty_value = 10000, commission_type = strategy.commission.percent, commission_value = 0.04, pyramiding = 0)
+ 
+//──────────
+// Inputs
+//──────────
+group_session = "Configurazione della Sessione"
+session_duration_hours = input.float(8.5, "Durata della Sessione (ore)", minval=0.1, step=0.1, group=group_session,
+ tooltip="Indica la durata della sessione di negoziazione in ore (es: 8.5h per le principali borse europee)")
+ 
+group_strategy = "Parametri della Strategia"
+trade_long         = input.bool(true, "Operare Long (true) o Short (false)", group = group_strategy)
+risk_reward_ratio   = input.float(2.2, "Rapporto Rischio/Rendimento", step = 0.1, group = group_strategy)
+capital_risk    = input.float(500, "Capitale a rischio per operazione", step=50, group=group_strategy,
+ tooltip="Valore monetario massimo che si è disposti a perdere in ogni operazione (es: 1000 = 1% di 100.000)")
+
+group_sltp = "Stop-Loss e Take-Profit"
+stop_loss_perc   = input.float(4.5, "Stop-Loss (%)", minval = 0.1, step = 0.1, group = group_strategy)/100
+beta = input.float(1.3, "Fattore moltiplicativo sull'ATR", minval=0.1, step=0.1, group=group_sltp)
+atr_period = input.int(title="Periodo di definizione dell'ATR (in giorni)", defval=14, minval=1, group=group_sltp)
+
+group_moving_average     = "Media mobile"
+ma_period = input.int(13, "Periodo per la media mobile veloce (in giorni)", minval=1, group = group_moving_average)
+
+group_filter     = "Indice di forza relativa"
+rsi_period = input.int(10, "Periodo per l'RSI (in giorni)", minval=1, group = group_filter)
+rsima_period = input.int(5, "Periodo per la media mobile sull'RSI (in giorni)", minval=1, group = group_filter)
+rsi_limit = input.int(50, minval=1, title="Valore limite dell'RSI", group=group_filter)
+
+ //──────────
+// Dichiarazione delle variabili
+//──────────
+var float last_swing_high = na
+var float second_last_swing_high = na
+var float last_swing_low  = na
+var float second_last_swing_low  = na
+ 
+var float entry_price     = na
+var float stop_level        = na
+var float target_level      = na
+var bool  in_position        = false
+ 
+//──────────
+// Calcolo dell'indicatore
+//──────────
+// Calcolo del numero di candele per giorno
+timeframe_seconds = timeframe.in_seconds(timeframe.period)
+session_seconds   = session_duration_hours * 3600
+candles_per_day   = math.ceil(session_seconds / timeframe_seconds)
+
+atrD=request.security(syminfo.tickerid,"D", ta.atr(atr_period), lookahead=barmerge.lookahead_off)
+
+// Calcolo delle medie mobili
+base_ma = ta.sma(close, ma_period * candles_per_day)
+plot(base_ma, "Media mobile", color=color.purple, force_overlay = true)
+
+ // Calcolo dell'RSI
+rsi = ta.rsi(close, rsi_period * candles_per_day)
+ma_rsi = ta.sma(rsi, rsima_period * candles_per_day)
+
+plot(rsi, "RSI", color=color.red)
+plot(ma_rsi, "RSI", color=color.silver)
+hline(rsi_limit, "Limite", color=color.black, linestyle=hline.style_dashed)
+
+//──────────
+// Condizioni di struttura
+//──────────
+time_window = timestamp(year(time), month(time), dayofmonth(time)) >= timestamp(2022, 01, 01)
+
+ // Condizioni di ingresso
+long_condition  = ta.crossover(close, base_ma) and not in_position and rsi > rsi_limit and time_window and trade_long
+short_condition = ta.crossunder(close, base_ma) and not in_position and rsi < rsi_limit and time_window and not trade_long
+
+// Rilevamento di uscita per stop-loss o take-profit
+close_position = in_position and strategy.position_size == 0
+ 
+//──────────
+// Esecuzione della strategia
+//──────────
+if long_condition
+    entry_price   := close
+    stop_level    := math.min(entry_price * (1 - stop_loss_perc), entry_price - beta * atrD)
+    risk_unit      = math.abs(entry_price - stop_level)
+    target_level  := entry_price + risk_unit * risk_reward_ratio
+    qty            = capital_risk / risk_unit
+    
+    strategy.entry("Long", strategy.long, qty)
+    strategy.exit("TP/SL Long", "Long", stop = stop_level, limit = target_level)
+    in_position := true
+
+if short_condition
+    entry_price   := close
+    stop_level    := math.max(entry_price * (1 + stop_loss_perc), entry_price + beta * atrD)
+    risk_unit      = math.abs(entry_price - stop_level)
+    target_level  := entry_price - risk_unit * risk_reward_ratio
+    qty            = capital_risk / risk_unit
+    
+    strategy.entry("Short", strategy.short, qty)
+    strategy.exit("TP/SL Short", "Short", stop = stop_level, limit = target_level)
+    in_position := true
+
+// Reset quando la posizione viene chiusa
+if close_position
+    in_position    := false
+    entry_price := na
+    stop_level    := na
+    target_level  := na
+ 
+//──────────
+// Visualizzazione dei livelli
+//──────────
+plot(in_position ? target_level : na, "Take-Profit", color = color.purple, style = plot.style_linebr,
+ linewidth = 1, force_overlay = true)
+plot(in_position ? stop_level   : na, "Stop-Loss", color = color.black,  style = plot.style_linebr,
+ linewidth = 1, force_overlay = true)
