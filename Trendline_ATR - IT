@@ -1,5 +1,5 @@
 //@version=5
-strategy("Trendline", overlay = false, initial_capital = 10000, commission_type = strategy.commission.percent,
+strategy("Trendline", overlay = false, initial_capital = 100000, commission_type = strategy.commission.percent,
  commission_value = 0.04, pyramiding = 0)
 
 ///──────────
