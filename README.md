@@ -1,5 +1,5 @@
 # TradingSistematicoConPineScript_IT
-Benvenuto nel repository ufficiale del libro (edizione IT-IT)! Qui troverai tutti i codici in Pine Script pronti per copiare e incollare su TradingView, senza doverli digitare.
+Benvenuto nel repository ufficiale del libro (edizione it-IT)! Qui troverai tutti i codici in Pine Script pronti per copiare e incollare su TradingView, senza doverli digitare.
 
 ## 📂 Elenco delle strategie
 * [Appendice B: Codice della strategia Vortex] - Apri il file `Vortex - IT.txt`
