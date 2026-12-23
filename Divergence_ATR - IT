@@ -206,6 +206,5 @@ if exit_by_strategy
 // Visualizzazione dei livelli
 plot(in_position ? take_profit_level : na, "Take-Profit", color=color.purple, style=plot.style_linebr, linewidth=1,
  force_overlay=true)
-
 plot(in_position ? stop_loss_level   : na, "Stop-Loss", color=color.black,  style=plot.style_linebr, linewidth=1,
  force_overlay=true)
