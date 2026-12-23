@@ -1,6 +1,6 @@
 //@version=5
-strategy("Breakout", overlay = false, initial_capital = 100000, default_qty_type = strategy.fixed,
-     commission_type = strategy.commission.percent, commission_value = 0.04, pyramiding = 0)
+strategy("Breakout", overlay = false, initial_capital = 100000, commission_type = strategy.commission.percent,
+ commission_value = 0.04, pyramiding = 0)
 
 //──────────
 // INPUTS
